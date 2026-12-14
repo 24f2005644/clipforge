@@ -96,11 +96,16 @@ def cut_clips(
             ffmpeg.cut(video, dst, start, end)
         specs.append(spec)
 
-    keep = {s.raw_path for s in specs}
-    for stale in (job_dir / CLIPS_DIR).glob("*_raw.mp4"):
-        if stale not in keep:
+    # Remove every file (raw, captions, final...) belonging to clips that no longer exist.
+    keep = {f"{s.index:02d}" for s in specs}
+    for stale in (job_dir / CLIPS_DIR).iterdir():
+        if stale.is_file() and stale.name[:2].isdigit() and stale.name[:2] not in keep:
             stale.unlink()
+    save_clips(job_dir, specs)
+    return specs
+
+
+def save_clips(job_dir: Path, specs: list[ClipSpec]) -> None:
     (job_dir / CLIPS_FILE).write_text(
         json.dumps([s.model_dump(mode="json") for s in specs], indent=2), encoding="utf-8"
     )
-    return specs

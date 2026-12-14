@@ -32,11 +32,11 @@ def _binary(name: str) -> str:
     return path
 
 
-def run_ffmpeg(args: list[str]) -> None:
+def run_ffmpeg(args: list[str], *, cwd: Path | None = None) -> None:
     """Run ffmpeg with `args` (without the binary name), raising FFmpegError on failure."""
     cmd = [_binary("ffmpeg"), "-hide_banner", "-loglevel", "error", "-nostdin", "-y", *args]
     log.debug("ffmpeg: %s", " ".join(cmd))
-    proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
+    proc = subprocess.run(cmd, capture_output=True, text=True, check=False, cwd=cwd)
     if proc.returncode != 0:
         raise FFmpegError(f"ffmpeg failed ({proc.returncode}): {proc.stderr.strip()[-2000:]}")
 
@@ -92,4 +92,32 @@ def cut(src: Path, dst: Path, start: float, end: float) -> Path:
         *VIDEO_ENCODE_ARGS, *AUDIO_ENCODE_ARGS, *FASTSTART_ARGS, str(dst),
     ]  # fmt: skip
     run_ffmpeg(args)
+    return dst
+
+
+def video_size(path: Path) -> tuple[int, int]:
+    """(width, height) of the first video stream, accounting for rotation metadata."""
+    stream = next(s for s in probe(path)["streams"] if s.get("codec_type") == "video")
+    w, h = int(stream["width"]), int(stream["height"])
+    rotation = 0
+    for sd in stream.get("side_data_list", []):
+        rotation = int(sd.get("rotation", rotation))
+    return (h, w) if abs(rotation) % 180 == 90 else (w, h)
+
+
+def burn_subtitles(src: Path, ass: Path, dst: Path) -> Path:
+    """Render an .ass file onto the video; audio is stream-copied.
+
+    ffmpeg runs inside the .ass file's folder and refers to it by bare name, which avoids
+    filtergraph escaping of paths with spaces, colons or quotes.
+    """
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    if any(c in ass.name for c in "\\:'[],;="):
+        raise ValueError(f"unsafe subtitle file name for the ass filter: {ass.name}")
+    args = [
+        "-i", str(src.resolve()), "-vf", f"ass={ass.name}",
+        "-map", "0:v:0", "-map", "0:a:0?",
+        *VIDEO_ENCODE_ARGS, "-c:a", "copy", *FASTSTART_ARGS, str(dst.resolve()),
+    ]  # fmt: skip
+    run_ffmpeg(args, cwd=ass.parent.resolve())
     return dst

@@ -9,6 +9,7 @@ from rich.logging import RichHandler
 from rich.table import Table
 
 from clipforge import __version__, pipeline
+from clipforge.config import get_settings
 from clipforge.ffmpeg import FFmpegError
 from clipforge.highlights import HighlightError
 from clipforge.llm import ConfigError, RateLimitExhausted
@@ -54,14 +55,22 @@ def run(
         float | None, typer.Option("--max-len", help="Maximum clip length in seconds.")
     ] = None,
     force: Annotated[bool, typer.Option("--force", help="Re-run stages even if cached.")] = False,
+    no_captions: Annotated[
+        bool, typer.Option("--no-captions", help="Skip burning in captions.")
+    ] = False,
     job_id: Annotated[
         str | None,
         typer.Option("--job-id", help="Use this job id instead of one derived from SOURCE."),
     ] = None,
 ) -> None:
-    """Run the pipeline on SOURCE: ingest → transcribe → pick highlights → cut."""
+    """Run the pipeline on SOURCE: ingest → transcribe → pick highlights → cut → captions."""
+    settings = get_settings()
+    if no_captions:
+        settings = settings.model_copy(update={"captions_enabled": False})
     try:
-        result = pipeline.run(source, n=n, max_len=max_len, force=force, job_id=job_id)
+        result = pipeline.run(
+            source, n=n, max_len=max_len, force=force, job_id=job_id, settings=settings
+        )
     except (
         ConfigError,
         HighlightError,

@@ -56,6 +56,14 @@ class Settings(BaseSettings):
     # Pad cuts because Whisper word timestamps drift slightly.
     cut_padding: float = Field(default=0.15, ge=0)
 
+    # --- Captions -------------------------------------------------------------
+    captions_enabled: bool = True
+    caption_font: str = "DejaVu Sans"  # any fontconfig family; bold is applied
+    caption_max_words: int = Field(default=4, ge=1, le=8)
+    caption_uppercase: bool = True
+    caption_text_color: str = Field(default="#FFFFFF", pattern=r"^#[0-9A-Fa-f]{6}$")
+    caption_highlight_color: str = Field(default="#FFE600", pattern=r"^#[0-9A-Fa-f]{6}$")
+
     @property
     def resolved_llm_model(self) -> str:
         if self.llm_model:

@@ -32,8 +32,11 @@ def test_full_run_on_fixture(
     for c in result.clips:
         assert c.raw_path is not None
         assert ffmpeg.duration(c.raw_path) == pytest.approx(c.duration, abs=0.1)
-    assert {"ingest", "transcribe", "highlights", "cut", "total"} <= result.timings.keys()
-    assert stages[0] == "ingest" and stages[-1] == "cut"
+    assert {"ingest", "transcribe", "highlights", "cut", "captions"} <= result.timings.keys()
+    assert stages[0] == "ingest" and stages[-1] == "captions"
+    for c in result.clips:
+        assert c.final_path is not None and c.final_path.exists()
+        assert c.ass_path is not None and c.ass_path.exists()
     for name in (
         "transcript.json",
         "highlights.json",
