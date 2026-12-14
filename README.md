@@ -39,6 +39,21 @@ uv run uvicorn api.main:app --reload       # terminal 2: then open http://localh
 
 Jobs and clips are stored in SQLite (`DATABASE_URL`, default `data/clipforge.db`).
 
+## Web app
+
+Vue 3 + Vite + TypeScript + Pinia + Tailwind, in `web/`. Needs Node 20+.
+
+```bash
+cd web
+npm install
+cp .env.example .env.local     # set API_URL if the API isn't on http://localhost:8000
+npm run dev                    # http://localhost:5173
+```
+
+The dev server forwards `/api/*` to the FastAPI server, so no CORS setup is needed.
+Paste a link or upload a file, watch the progress bar, then play, download or trim each clip
+(±0.5s nudges; only that clip is re-rendered). `npm run build` type-checks and builds to `web/dist/`.
+
 ## Providers
 
 | Setting | Values | Default |
