@@ -3,7 +3,7 @@ from pathlib import Path
 import pytest
 
 from clipforge import cut, ffmpeg
-from clipforge.models import Highlight, Transcript
+from clipforge.models import Highlight, Transcript, Word
 
 
 def H(start: float, end: float) -> Highlight:
@@ -33,3 +33,21 @@ def test_cut_produces_accurate_clips_and_caches(
 
     cut.cut_clips(sample_video, [H(10, 19.8)], transcript_30s, tmp_path)  # new span
     assert first.raw_path.stat().st_mtime_ns != mtime
+
+
+def test_padding_never_reaches_into_neighbouring_words() -> None:
+    words = [
+        Word(start=9.0, end=9.95, text="before."),
+        Word(start=10.0, end=10.5, text="Hello"),
+        Word(start=10.5, end=11.0, text="there."),
+        Word(start=10.97, end=11.1, text="But"),  # overlaps the sentence end, as Whisper does
+    ]
+    start, end = cut.padded_span(H(10.0, 11.0), words, padding=0.15, total=60)
+    assert start == pytest.approx(9.95)  # stops at the previous word
+    assert end == pytest.approx(10.985)  # mid-overlap with "But", never past it
+
+
+def test_padding_applies_when_there_is_silence() -> None:
+    words = [Word(start=5.0, end=5.5, text="Hi."), Word(start=8.0, end=8.5, text="Next")]
+    start, end = cut.padded_span(H(5.0, 5.5), words, padding=0.15, total=60)
+    assert (start, end) == (pytest.approx(4.85), pytest.approx(5.65))
