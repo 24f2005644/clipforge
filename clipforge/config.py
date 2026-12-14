@@ -14,18 +14,53 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
 
-    anthropic_api_key: SecretStr | None = None
-    anthropic_model: str = "claude-sonnet-5-5"
+    # --- Providers ---------------------------------------------------------
+    llm_provider: Literal["groq", "anthropic"] = "groq"
+    transcribe_mode: Literal["groq", "local"] = "groq"
 
+    groq_api_key: SecretStr | None = None
+    groq_base_url: str = "https://api.groq.com/openai/v1"
+    groq_whisper_model: str = "whisper-large-v3-turbo"
+
+    anthropic_api_key: SecretStr | None = None
+
+    # Model used for highlight picking. Empty -> provider default.
+    llm_model: str = ""
+    llm_temperature: float = Field(default=0.3, ge=0, le=2)
+    llm_max_tokens: int = Field(default=4096, gt=0)
+
+    # --- Rate-limit handling (Groq free tier) ------------------------------
+    llm_max_retries: int = Field(default=5, ge=0)
+    llm_backoff_base: float = Field(default=2.0, gt=0, description="Seconds; doubles each retry")
+    llm_backoff_max: float = Field(default=90.0, gt=0)
+
+    # Transcript chunking for highlight picking.
+    chunk_minutes: float = Field(default=12.0, gt=0)
+    chunk_overlap_seconds: float = Field(default=30.0, ge=0)
+
+    # Audio sent to the transcription API.
+    audio_bitrate: str = "32k"
+    audio_max_mb: float = Field(default=24.0, gt=0, description="Split audio above this size")
+
+    # --- Local transcription ------------------------------------------------
     whisper_model: str = "small"
     whisper_device: Literal["cpu", "cuda", "auto"] = "cpu"
 
+    # --- Paths ---------------------------------------------------------------
     data_dir: Path = Path("data")
 
-    # Clip selection defaults (overridable from the CLI).
+    # --- Clip selection defaults (overridable from the CLI) -----------------
     num_clips: int = Field(default=8, ge=1, le=20)
     min_clip_len: float = Field(default=20.0, gt=0)
     max_clip_len: float = Field(default=60.0, gt=0)
+    # Pad cuts because Whisper word timestamps drift slightly.
+    cut_padding: float = Field(default=0.15, ge=0)
+
+    @property
+    def resolved_llm_model(self) -> str:
+        if self.llm_model:
+            return self.llm_model
+        return {"groq": "openai/gpt-oss-120b", "anthropic": "claude-sonnet-5-5"}[self.llm_provider]
 
     @property
     def jobs_dir(self) -> Path:

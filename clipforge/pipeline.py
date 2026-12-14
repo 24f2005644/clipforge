@@ -1,0 +1,97 @@
+"""Orchestrates the stages: ingest → transcribe → highlights → cut.
+
+Each stage caches its output in `data/jobs/<job_id>/`, so re-running a job only redoes
+stages whose output is missing (or everything, with `force=True`).
+"""
+
+import json
+import logging
+import time
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from clipforge import cut, highlights, ingest, transcribe
+from clipforge.config import Settings, get_settings
+from clipforge.llm import ChatClient, get_chat_client
+from clipforge.models import ClipSpec
+
+log = logging.getLogger(__name__)
+
+# (stage name, fraction of the whole job complete 0..1)
+ProgressCallback = Callable[[str, float], None]
+
+# Rough share of total runtime per stage, for progress reporting.
+_STAGES = [("ingest", 0.15), ("transcribe", 0.35), ("highlights", 0.2), ("cut", 0.3)]
+
+
+@dataclass
+class PipelineResult:
+    job_id: str
+    job_dir: Path
+    clips: list[ClipSpec]
+    timings: dict[str, float] = field(default_factory=dict)
+
+
+def run(
+    source: str,
+    *,
+    n: int | None = None,
+    max_len: float | None = None,
+    force: bool = False,
+    job_id: str | None = None,
+    settings: Settings | None = None,
+    progress_cb: ProgressCallback | None = None,
+    chat_client_factory: Callable[[], ChatClient] | None = None,
+) -> PipelineResult:
+    settings = settings or get_settings()
+    n = n or settings.num_clips
+    max_len = max_len or settings.max_clip_len
+    job_id = job_id or ingest.make_job_id(source)
+    job_dir = settings.job_dir(job_id)
+    job_dir.mkdir(parents=True, exist_ok=True)
+    get_client = chat_client_factory or (lambda: get_chat_client(settings))
+    timings: dict[str, float] = {}
+    done = 0.0
+
+    def report(stage: str, frac: float) -> None:
+        if progress_cb:
+            progress_cb(stage, frac)
+
+    @contextmanager
+    def stage(name: str) -> Iterator[None]:
+        nonlocal done
+        report(name, done)
+        t0 = time.perf_counter()
+        yield
+        timings[name] = round(time.perf_counter() - t0, 2)
+        log.info("stage %s finished in %.1fs", name, timings[name])
+        done += dict(_STAGES)[name]
+        report(name, min(done, 1.0))
+
+    log.info("job %s: %s -> %s", job_id, source, job_dir)
+    with stage("ingest"):
+        video = ingest.ingest(source, job_dir, force=force)
+    with stage("transcribe"):
+        transcript = transcribe.transcribe(video, job_dir, settings, force=force)
+    with stage("highlights"):
+        picked = highlights.pick_highlights(
+            transcript, job_dir, settings, get_client, n=n, max_len=max_len, force=force
+        )
+    with stage("cut"):
+        clips = cut.cut_clips(
+            video, picked, transcript, job_dir, padding=settings.cut_padding, force=force
+        )
+
+    timings["total"] = round(sum(timings.values()), 2)
+    (job_dir / "run.json").write_text(
+        json.dumps(
+            {"source": source, "n": n, "max_len": max_len, "video_duration": transcript.duration,
+             "timings": timings},
+            indent=2,
+        ),
+        encoding="utf-8",
+    )  # fmt: skip
+    log.info("job %s: %d clips in %.1fs", job_id, len(clips), timings["total"])
+    return PipelineResult(job_id=job_id, job_dir=job_dir, clips=clips, timings=timings)

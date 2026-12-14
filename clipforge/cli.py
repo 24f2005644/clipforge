@@ -5,9 +5,13 @@ from typing import Annotated
 
 import typer
 from rich.console import Console
+from rich.logging import RichHandler
+from rich.table import Table
 
-from clipforge import __version__
-from clipforge.config import get_settings
+from clipforge import __version__, pipeline
+from clipforge.ffmpeg import FFmpegError
+from clipforge.highlights import HighlightError
+from clipforge.llm import ConfigError, RateLimitExhausted
 
 app = typer.Typer(
     name="clipforge",
@@ -34,8 +38,12 @@ def main(
 ) -> None:
     logging.basicConfig(
         level=logging.DEBUG if verbose else logging.INFO,
-        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+        format="%(message)s",
+        datefmt="[%X]",
+        handlers=[RichHandler(console=console, show_path=False)],
     )
+    for noisy in ("httpx", "httpx2", "httpcore", "openai", "anthropic"):
+        logging.getLogger(noisy).setLevel(logging.WARNING)
 
 
 @app.command()
@@ -46,13 +54,40 @@ def run(
         float | None, typer.Option("--max-len", help="Maximum clip length in seconds.")
     ] = None,
     force: Annotated[bool, typer.Option("--force", help="Re-run stages even if cached.")] = False,
+    job_id: Annotated[
+        str | None,
+        typer.Option("--job-id", help="Use this job id instead of one derived from SOURCE."),
+    ] = None,
 ) -> None:
-    """Run the full pipeline on SOURCE."""
-    settings = get_settings()
-    n = n or settings.num_clips
-    max_len = max_len or settings.max_clip_len
-    console.print(
-        f"[yellow]Pipeline not implemented yet (Phase 1).[/yellow] "
-        f"source={source!r} n={n} max_len={max_len} force={force}"
-    )
-    raise typer.Exit(code=1)
+    """Run the pipeline on SOURCE: ingest → transcribe → pick highlights → cut."""
+    try:
+        result = pipeline.run(source, n=n, max_len=max_len, force=force, job_id=job_id)
+    except (
+        ConfigError,
+        HighlightError,
+        RateLimitExhausted,
+        FFmpegError,
+        FileNotFoundError,
+        ValueError,
+    ) as e:
+        console.print(f"[bold red]Error:[/bold red] {e}")
+        raise typer.Exit(code=1) from e
+
+    table = Table(title=f"Job {result.job_id}: {len(result.clips)} clips")
+    table.add_column("#", justify="right")
+    table.add_column("Score", justify="right")
+    table.add_column("Span")
+    table.add_column("Len", justify="right")
+    table.add_column("Title")
+    for c in result.clips:
+        table.add_row(
+            str(c.index),
+            f"{c.highlight.score:.0f}",
+            f"{c.start:.1f}-{c.end:.1f}",
+            f"{c.duration:.1f}s",
+            c.highlight.title,
+        )
+    console.print(table)
+    console.print(f"Clips in [bold]{result.job_dir / 'clips'}[/bold]")
+    stages = ", ".join(f"{k} {v:.1f}s" for k, v in result.timings.items())
+    console.print(f"[dim]{stages}[/dim]")
