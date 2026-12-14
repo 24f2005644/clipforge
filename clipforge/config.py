@@ -48,6 +48,7 @@ class Settings(BaseSettings):
 
     # --- Paths ---------------------------------------------------------------
     data_dir: Path = Path("data")
+    models_dir: Path = Path("models")  # downloaded model files (git-ignored)
 
     # --- Clip selection defaults (overridable from the CLI) -----------------
     num_clips: int = Field(default=8, ge=1, le=20)
@@ -63,6 +64,23 @@ class Settings(BaseSettings):
     caption_uppercase: bool = True
     caption_text_color: str = Field(default="#FFFFFF", pattern=r"^#[0-9A-Fa-f]{6}$")
     caption_highlight_color: str = Field(default="#FFE600", pattern=r"^#[0-9A-Fa-f]{6}$")
+
+    # --- Reframe to 9:16 ------------------------------------------------------
+    reframe_enabled: bool = True
+    output_width: int = Field(default=1080, gt=0)
+    output_height: int = Field(default=1920, gt=0)
+    reframe_sample_fps: float = Field(default=5.0, gt=0)
+    reframe_min_face_confidence: float = Field(default=0.6, ge=0, le=1)
+    # Visual-change score above which (and well above its neighbours) a frame is a camera cut.
+    # Measured on podcast footage: cuts score 0.15-1.0, motion within a shot stays < 0.05.
+    reframe_cut_threshold: float = Field(default=0.10, gt=0)
+    # As fractions of the crop width:
+    reframe_static_spread: float = Field(default=0.2, ge=0)  # face moves less -> static crop
+    reframe_deadzone: float = Field(default=0.12, ge=0)  # ignore head movement within this
+    reframe_max_speed: float = Field(default=0.6, gt=0)  # max pan per second
+    reframe_smoothing: float = Field(default=0.25, gt=0, le=1)  # easing per sample
+    # Clip with no faces at all: centre crop, or the whole frame over a blurred background.
+    reframe_fallback: Literal["center", "blur"] = "center"
 
     @property
     def resolved_llm_model(self) -> str:

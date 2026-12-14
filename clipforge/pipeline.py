@@ -1,4 +1,4 @@
-"""Orchestrates the stages: ingest → transcribe → highlights → cut → captions.
+"""Orchestrates the stages: ingest → transcribe → highlights → cut → reframe → captions.
 
 Each stage caches its output in `data/jobs/<job_id>/`, so re-running a job only redoes
 stages whose output is missing (or everything, with `force=True`).
@@ -12,7 +12,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from clipforge import captions, cut, highlights, ingest, transcribe
+from clipforge import captions, cut, highlights, ingest, reframe, transcribe
 from clipforge.config import Settings, get_settings
 from clipforge.llm import ChatClient, get_chat_client
 from clipforge.models import ClipSpec
@@ -24,7 +24,8 @@ ProgressCallback = Callable[[str, float], None]
 
 # Rough share of total runtime per stage, for progress reporting.
 _STAGES = [
-    ("ingest", 0.15), ("transcribe", 0.3), ("highlights", 0.15), ("cut", 0.2), ("captions", 0.2),
+    ("ingest", 0.1), ("transcribe", 0.2), ("highlights", 0.1), ("cut", 0.15),
+    ("reframe", 0.3), ("captions", 0.15),
 ]  # fmt: skip
 
 
@@ -85,7 +86,11 @@ def run(
         clips = cut.cut_clips(
             video, picked, transcript, job_dir, padding=settings.cut_padding, force=force
         )
-    # Phase 3 adds reframe here: captions must be burned in last, onto the vertical clip.
+    if settings.reframe_enabled:
+        with stage("reframe"):
+            clips = reframe.reframe_clips(clips, job_dir, settings, force=force)
+        cut.save_clips(job_dir, clips)
+    # Captions go last, onto the vertical clip, so the crop never cuts them off.
     if settings.captions_enabled:
         with stage("captions"):
             clips = captions.caption_clips(clips, job_dir, settings, force=force)

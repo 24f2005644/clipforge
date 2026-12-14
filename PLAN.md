@@ -15,7 +15,7 @@ Long video in → 5–10 vertical, captioned short clips out.
 | Highlight picking | `LLM_PROVIDER=groq` (default): open model on Groq (`openai/gpt-oss-120b` or `llama-3.3-70b-versatile`) via the `openai` SDK. `LLM_PROVIDER=anthropic`: Claude via the `anthropic` SDK. JSON output validated by Pydantic either way | Free development on Groq; Claude picks slightly better hooks. A swappable provider is also a good design talking point |
 | LLM / API clients | `openai` SDK (pointed at `https://api.groq.com/openai/v1`), `anthropic` SDK (optional) | Groq is OpenAI-compatible, so one SDK covers both chat and transcription |
 | Video processing | `ffmpeg` (system binary) via `subprocess` | Cutting, cropping, burning subs |
-| Reframing | `mediapipe` (face detection) + `opencv-python` | Find speaker, compute 9:16 crop |
+| Reframing | `opencv-python` with the YuNet face detector (model downloaded once into `models/`) | Find speaker, compute 9:16 crop. Chosen over MediaPipe, whose native library needs system GL (`libGLESv2`); YuNet needs nothing extra and handles profile faces |
 | Captions | `pysubs2` → `.ass` files | Word-by-word highlight styling |
 | Config | `pydantic-settings` + `.env` | API keys, provider switches, model names, paths |
 | CLI | `typer` | `clipforge run <url>` |
@@ -151,7 +151,7 @@ Give Claude Code one phase at a time, and finish each one with green tests and a
 - ✅ Done when the captions sync with the speech and are readable on a phone.
 
 ### Phase 3 — Reframe to 9:16 (2–3 days, the hardest part)
-- Sample ~5 fps, detect faces with MediaPipe, take the largest/most central face, smooth the x-centre (moving average + dead-zone so it doesn't jitter), and clamp to frame bounds.
+- Sample ~5 fps, detect faces with YuNet (OpenCV), take the largest/most central face, smooth the x-centre (moving average + dead-zone so it doesn't jitter), and clamp to frame bounds.
 - Start simple: **one static crop per clip** (median face x). Then upgrade to a smoothed moving crop.
 - Fallback: no face → centre crop, or blurred-background letterbox.
 - Pipeline order: cut → reframe → burn captions (captions go last, so they aren't cropped).

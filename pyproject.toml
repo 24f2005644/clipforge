@@ -12,6 +12,7 @@ dependencies = [
     "openai>=3.68.0",
     "yt-dlp>=2026.12.12",
     "pysubs2>=1.8.1",
+    "opencv-python>=5.1.0.95",
 ]
 
 [project.scripts]

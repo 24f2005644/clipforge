@@ -121,3 +121,17 @@ def burn_subtitles(src: Path, ass: Path, dst: Path) -> Path:
     ]  # fmt: skip
     run_ffmpeg(args, cwd=ass.parent.resolve())
     return dst
+
+
+def filter_video(src: Path, dst: Path, vf: str, *, cwd: Path | None = None) -> Path:
+    """Re-encode `src` through the video filtergraph `vf`; audio is stream-copied.
+
+    Pass `cwd` when `vf` refers to helper files (e.g. sendcmd scripts) by bare name.
+    """
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    args = [
+        "-i", str(src.resolve()), "-vf", vf, "-map", "0:v:0", "-map", "0:a:0?",
+        *VIDEO_ENCODE_ARGS, "-c:a", "copy", *FASTSTART_ARGS, str(dst.resolve()),
+    ]  # fmt: skip
+    run_ffmpeg(args, cwd=cwd.resolve() if cwd else None)
+    return dst

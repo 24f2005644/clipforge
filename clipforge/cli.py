@@ -55,6 +55,9 @@ def run(
         float | None, typer.Option("--max-len", help="Maximum clip length in seconds.")
     ] = None,
     force: Annotated[bool, typer.Option("--force", help="Re-run stages even if cached.")] = False,
+    no_reframe: Annotated[
+        bool, typer.Option("--no-reframe", help="Keep the original aspect ratio.")
+    ] = False,
     no_captions: Annotated[
         bool, typer.Option("--no-captions", help="Skip burning in captions.")
     ] = False,
@@ -63,10 +66,12 @@ def run(
         typer.Option("--job-id", help="Use this job id instead of one derived from SOURCE."),
     ] = None,
 ) -> None:
-    """Run the pipeline on SOURCE: ingest → transcribe → pick highlights → cut → captions."""
+    """Run the pipeline on SOURCE: ingest → transcribe → highlights → cut → reframe → captions."""
     settings = get_settings()
-    if no_captions:
-        settings = settings.model_copy(update={"captions_enabled": False})
+    if no_captions or no_reframe:
+        settings = settings.model_copy(
+            update={"captions_enabled": not no_captions, "reframe_enabled": not no_reframe}
+        )
     try:
         result = pipeline.run(
             source, n=n, max_len=max_len, force=force, job_id=job_id, settings=settings
