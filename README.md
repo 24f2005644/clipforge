@@ -18,6 +18,27 @@ uv run pytest -q
 Output goes to `data/jobs/<job_id>/` (`transcript.json`, `highlights.json`, `clips/NN_raw.mp4`).
 Re-running the same source reuses cached stages; pass `--force` to redo them.
 
+## API + worker
+
+Needs Redis on `localhost:6379` (or set `REDIS_URL`).
+
+```bash
+uv run rq worker clipforge                 # terminal 1: runs pipeline jobs
+uv run uvicorn api.main:app --reload       # terminal 2: then open http://localhost:8000/docs
+```
+
+| Endpoint | What it does |
+|---|---|
+| `POST /jobs` | Queue a job for a video URL (`source`, optional `n`, `max_len`) |
+| `POST /jobs/upload` | Upload a video file and queue a job |
+| `GET /jobs`, `GET /jobs/{id}` | Job status, stage, progress (0-1) and its clips |
+| `GET /clips/{id}/file` | Download the rendered vertical mp4 |
+| `PATCH /clips/{id}` | Trim (`start`/`end` in source seconds); re-renders only that clip |
+| `POST /clips/{id}/render` | Re-render a clip with current settings |
+| `GET /health` | Database and Redis connectivity |
+
+Jobs and clips are stored in SQLite (`DATABASE_URL`, default `data/clipforge.db`).
+
 ## Providers
 
 | Setting | Values | Default |

@@ -43,12 +43,52 @@ def padded_span(
     return start, end
 
 
-def _load_previous(job_dir: Path) -> dict[int, ClipSpec]:
+def load_clips(job_dir: Path) -> list[ClipSpec]:
     path = job_dir / CLIPS_FILE
     if not path.exists():
-        return {}
-    specs = [ClipSpec.model_validate(c) for c in json.loads(path.read_text(encoding="utf-8"))]
-    return {c.index: c for c in specs}
+        return []
+    return [ClipSpec.model_validate(c) for c in json.loads(path.read_text(encoding="utf-8"))]
+
+
+def cut_one(
+    video: Path,
+    h: Highlight,
+    index: int,
+    transcript: Transcript,
+    job_dir: Path,
+    *,
+    padding: float = 0.15,
+    previous: ClipSpec | None = None,
+    force: bool = False,
+    total: float | None = None,
+) -> ClipSpec:
+    """Cut a single highlight to `clips/<index>_raw.mp4` (reused if `previous` matches)."""
+    total = total if total is not None else ffmpeg.duration(video)
+    words = transcript.words
+    start, end = padded_span(h, words, padding, total)
+    dst = raw_path(job_dir, index)
+    spec = ClipSpec(
+        index=index,
+        start=start,
+        end=end,
+        highlight=h,
+        source=video,
+        words=[w for w in words if w.start >= h.start - 1e-3 and w.end <= h.end + 1e-3],
+        raw_path=dst,
+    )
+    reusable = (
+        previous is not None
+        and dst.exists()
+        and abs(previous.start - start) < 1e-3
+        and abs(previous.end - end) < 1e-3
+        and previous.source == video
+    )
+    if reusable and not force:
+        log.info("cut: cached %s", dst.name)
+    else:
+        log.info("cut: %s  %.2f-%.2f (%.1fs) %r", dst.name, start, end, end - start, h.title)
+        ffmpeg.cut(video, dst, start, end)
+    return spec
 
 
 def cut_clips(
@@ -66,35 +106,12 @@ def cut_clips(
     Word timestamps in each ClipSpec stay absolute (relative to the source video).
     """
     total = ffmpeg.duration(video)
-    words = transcript.words
-    previous = _load_previous(job_dir)
-    specs: list[ClipSpec] = []
-    for index, h in enumerate(highlights, 1):
-        start, end = padded_span(h, words, padding, total)
-        dst = raw_path(job_dir, index)
-        spec = ClipSpec(
-            index=index,
-            start=start,
-            end=end,
-            highlight=h,
-            source=video,
-            words=[w for w in words if w.start >= h.start - 1e-3 and w.end <= h.end + 1e-3],
-            raw_path=dst,
-        )
-        prev = previous.get(index)
-        reusable = (
-            prev is not None
-            and dst.exists()
-            and abs(prev.start - start) < 1e-3
-            and abs(prev.end - end) < 1e-3
-            and prev.source == video
-        )
-        if reusable and not force:
-            log.info("cut: cached %s", dst.name)
-        else:
-            log.info("cut: %s  %.2f-%.2f (%.1fs) %r", dst.name, start, end, end - start, h.title)
-            ffmpeg.cut(video, dst, start, end)
-        specs.append(spec)
+    previous = {c.index: c for c in load_clips(job_dir)}
+    specs = [
+        cut_one(video, h, index, transcript, job_dir, padding=padding,
+                previous=previous.get(index), force=force, total=total)
+        for index, h in enumerate(highlights, 1)
+    ]  # fmt: skip
 
     # Remove every file (raw, captions, final...) belonging to clips that no longer exist.
     keep = {f"{s.index:02d}" for s in specs}

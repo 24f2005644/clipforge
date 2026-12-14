@@ -82,6 +82,14 @@ class Settings(BaseSettings):
     # Clip with no faces at all: centre crop, or the whole frame over a blurred background.
     reframe_fallback: Literal["center", "blur"] = "center"
 
+    # --- API / worker (used by api/, never imported by the library itself) ------
+    database_url: str = "sqlite:///data/clipforge.db"
+    redis_url: str = "redis://localhost:6379/0"
+    queue_name: str = "clipforge"
+    job_timeout: str = "2h"  # RQ timeout for one pipeline run
+    cors_origins: list[str] = ["http://localhost:5173", "http://127.0.0.1:5173"]
+    upload_max_mb: int = Field(default=2048, gt=0)
+
     @property
     def resolved_llm_model(self) -> str:
         if self.llm_model:

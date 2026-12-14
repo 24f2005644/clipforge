@@ -12,10 +12,10 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from clipforge import captions, cut, highlights, ingest, reframe, transcribe
+from clipforge import captions, cut, ffmpeg, highlights, ingest, reframe, transcribe
 from clipforge.config import Settings, get_settings
 from clipforge.llm import ChatClient, get_chat_client
-from clipforge.models import ClipSpec
+from clipforge.models import ClipSpec, Transcript
 
 log = logging.getLogger(__name__)
 
@@ -107,3 +107,45 @@ def run(
     )  # fmt: skip
     log.info("job %s: %d clips in %.1fs", job_id, len(clips), timings["total"])
     return PipelineResult(job_id=job_id, job_dir=job_dir, clips=clips, timings=timings)
+
+
+def rerender_clip(
+    job_dir: Path,
+    index: int,
+    *,
+    start: float,
+    end: float,
+    settings: Settings | None = None,
+) -> ClipSpec:
+    """Re-cut one clip with new source timestamps and redo reframe + captions for it only.
+
+    Reuses the cached source video and transcript; other clips are untouched. The times are
+    used as given (no sentence snapping): this is a manual trim.
+    """
+    settings = settings or get_settings()
+    clips = cut.load_clips(job_dir)
+    pos = next((i for i, c in enumerate(clips) if c.index == index), None)
+    if pos is None:
+        raise ValueError(f"clip {index} not found in {job_dir}")
+    old = clips[pos]
+    duration = ffmpeg.duration(old.source)
+    if not (0 <= start < end <= duration):
+        raise ValueError(f"invalid span {start:.2f}-{end:.2f} (source is {duration:.1f}s long)")
+    transcript = Transcript.model_validate_json(
+        (job_dir / transcribe.TRANSCRIPT_FILE).read_text(encoding="utf-8")
+    )
+    h = old.highlight.model_copy(update={"start": start, "end": end})
+    t0 = time.perf_counter()
+    spec = cut.cut_one(
+        old.source, h, index, transcript, job_dir, padding=settings.cut_padding, total=duration
+    )
+    if settings.reframe_enabled:
+        spec = reframe.reframe_clips([spec], job_dir, settings)[0]
+    if settings.captions_enabled:
+        spec = captions.caption_clips([spec], job_dir, settings)[0]
+    clips[pos] = spec
+    cut.save_clips(job_dir, clips)
+    log.info(
+        "re-rendered clip %d (%.2f-%.2f) in %.1fs", index, start, end, time.perf_counter() - t0
+    )
+    return spec
