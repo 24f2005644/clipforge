@@ -11,6 +11,7 @@ from redis import Redis
 from rq import Queue
 from sqlmodel import Session, delete, select
 
+from api import storage
 from api.db import get_engine, init_db
 from api.tables import Clip, ClipStatus, Job, JobStatus, utcnow
 from clipforge import pipeline
@@ -55,7 +56,8 @@ def run_job(job_id: str) -> None:
     with Session(get_engine()) as db:
         job = db.get(Job, job_id)
         if job is None:
-            raise ValueError(f"job {job_id} not found")
+            log.info("job %s was deleted before it started; skipping", job_id)
+            return
         source, n, max_len = job.source, job.n, job.max_len
 
     _update_job(job_id, status=JobStatus.running, stage="starting", progress=0.0, error=None)
@@ -71,6 +73,10 @@ def run_job(job_id: str) -> None:
         raise
 
     with Session(get_engine()) as db:
+        if db.get(Job, job_id) is None:  # deleted (force) while running: drop what we made
+            log.info("job %s was deleted while running; removing its files", job_id)
+            storage.remove_job_files(job_id, source)
+            return
         db.exec(delete(Clip).where(Clip.job_id == job_id))  # type: ignore[call-overload]
         for c in result.clips:
             h = c.highlight
@@ -89,7 +95,8 @@ def rerender_clip(clip_id: int, start: float, end: float) -> None:
     with Session(get_engine()) as db:
         clip = db.get(Clip, clip_id)
         if clip is None:
-            raise ValueError(f"clip {clip_id} not found")
+            log.info("clip %s was deleted before its re-render; skipping", clip_id)
+            return
         clip.status, clip.error, clip.updated_at = ClipStatus.rendering, None, utcnow()
         db.add(clip)
         db.commit()

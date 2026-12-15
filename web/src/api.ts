@@ -31,7 +31,22 @@ export interface Job {
   error: string | null
   created_at: string
   updated_at: string
+  size_bytes: number | null
   clips: Clip[]
+}
+
+export interface Storage {
+  job_count: number
+  jobs_bytes: number
+  uploads_bytes: number
+  total_bytes: number
+  leftover_bytes: number
+}
+
+export interface CleanupResult {
+  deleted_jobs: number
+  deleted_leftovers: number
+  freed_bytes: number
 }
 
 export interface JobOptions {
@@ -114,6 +129,26 @@ export const api = {
 
   trimClip(id: number, start: number, end: number): Promise<Clip> {
     return request(`/clips/${id}`, { method: 'PATCH', body: JSON.stringify({ start, end }) })
+  },
+
+  /** `force` also deletes a job that is still queued or running. */
+  deleteJob(id: string, force = false): Promise<void> {
+    return request(`/jobs/${encodeURIComponent(id)}${force ? '?force=true' : ''}`, { method: 'DELETE' })
+  },
+
+  deleteClip(id: number): Promise<void> {
+    return request(`/clips/${id}`, { method: 'DELETE' })
+  },
+
+  cleanup(olderThanDays: number): Promise<CleanupResult> {
+    return request('/jobs/cleanup', {
+      method: 'POST',
+      body: JSON.stringify({ older_than_days: olderThanDays }),
+    })
+  },
+
+  storage(): Promise<Storage> {
+    return request('/storage')
   },
 }
 

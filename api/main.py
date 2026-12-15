@@ -7,10 +7,12 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from redis import Redis
 from sqlalchemy import text
-from sqlmodel import Session
+from sqlmodel import Session, select
 
+from api import storage
 from api.db import get_engine, init_db
 from api.routes import clips, jobs
+from api.tables import Job, StorageRead
 from clipforge import __version__
 from clipforge.config import get_settings
 
@@ -51,6 +53,18 @@ def create_app() -> FastAPI:
         except Exception as e:
             result["redis"] = f"error: {e}"
         return result
+
+    @app.get("/storage", tags=["meta"], response_model=StorageRead)
+    def storage_usage() -> StorageRead:
+        """Disk used by job folders and uploaded videos."""
+        with Session(get_engine()) as db:
+            jobs = list(db.exec(select(Job)))
+        leftovers = storage.orphans({j.id for j in jobs}, {j.source for j in jobs})
+        return StorageRead(
+            job_count=len(jobs),
+            leftover_bytes=sum(storage.dir_size(p) for p in leftovers),
+            **storage.usage(),
+        )
 
     return app
 

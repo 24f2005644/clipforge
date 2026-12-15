@@ -5,6 +5,13 @@ export function formatTime(seconds: number): string {
   return `${m}:${s.toFixed(1).padStart(4, '0')}`
 }
 
+/** 1_234_567 -> "1.2 MB" */
+export function fileSize(bytes: number): string {
+  if (bytes >= 1e9) return `${(bytes / 1e9).toFixed(1)} GB`
+  if (bytes >= 1e6) return `${(bytes / 1e6).toFixed(bytes >= 1e8 ? 0 : 1)} MB`
+  return `${Math.max(1, Math.round(bytes / 1e3))} KB`
+}
+
 /** 34.6 -> "35s", 75 -> "1m 15s" */
 export function formatDuration(seconds: number): string {
   const total = Math.round(seconds)

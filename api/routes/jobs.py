@@ -1,14 +1,27 @@
-"""Job endpoints: create from a URL or an upload, list, inspect."""
+"""Job endpoints: create from a URL or an upload, list, inspect, delete."""
 
+from datetime import UTC, timedelta
 from pathlib import Path
 from typing import Annotated
 from uuid import uuid4
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile, status
-from sqlmodel import Session, select
+from sqlmodel import Session, delete, select
 
+from api import storage
 from api.db import get_session
-from api.tables import ClipRead, Job, JobCreate, JobRead
+from api.tables import (
+    CleanupRequest,
+    CleanupResult,
+    Clip,
+    ClipRead,
+    ClipStatus,
+    Job,
+    JobCreate,
+    JobRead,
+    JobStatus,
+    utcnow,
+)
 from api.worker import Enqueue, clips_for, get_enqueuer
 from clipforge.config import get_settings
 
@@ -20,9 +33,24 @@ SessionDep = Annotated[Session, Depends(get_session)]
 EnqueueDep = Annotated[Enqueue, Depends(get_enqueuer)]
 
 
-def _read(db: Session, job: Job, *, with_clips: bool = True) -> JobRead:
+FINISHED = (JobStatus.done, JobStatus.failed)
+
+
+def _read(db: Session, job: Job, *, with_clips: bool = True, with_size: bool = False) -> JobRead:
     clips = [ClipRead.of(c) for c in clips_for(db, job.id)] if with_clips else []
-    return JobRead(**job.model_dump(), clips=clips)
+    size = storage.job_size(job.id, job.source) if with_size else None
+    return JobRead(**job.model_dump(), clips=clips, size_bytes=size)
+
+
+def _rendering(db: Session, job_id: str) -> bool:
+    return any(c.status in (ClipStatus.queued, ClipStatus.rendering) for c in clips_for(db, job_id))
+
+
+def _delete(db: Session, job: Job) -> int:
+    db.exec(delete(Clip).where(Clip.job_id == job.id))  # type: ignore[call-overload]
+    db.delete(job)
+    db.commit()
+    return storage.remove_job_files(job.id, job.source)
 
 
 def _create(
@@ -85,11 +113,11 @@ def list_jobs(
     limit: Annotated[int, Query(ge=1, le=200)] = 50,
     offset: Annotated[int, Query(ge=0)] = 0,
 ) -> list[JobRead]:
-    """Newest first. Clips are omitted here; fetch a job to get them."""
+    """Newest first, with disk usage. Clips are omitted here; fetch a job to get them."""
     jobs = db.exec(
         select(Job).order_by(Job.created_at.desc()).offset(offset).limit(limit)  # type: ignore[attr-defined]
     )
-    return [_read(db, j, with_clips=False) for j in jobs]
+    return [_read(db, j, with_clips=False, with_size=True) for j in jobs]
 
 
 @router.get("/{job_id}", response_model=JobRead)
@@ -98,3 +126,49 @@ def get_job(job_id: str, db: SessionDep) -> JobRead:
     if job is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "job not found")
     return _read(db, job)
+
+
+@router.delete("/{job_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_job(
+    job_id: str,
+    db: SessionDep,
+    force: Annotated[bool, Query(description="Also delete a queued or running job.")] = False,
+) -> None:
+    """Delete a job, its clips and all of its files (including an uploaded video)."""
+    job = db.get(Job, job_id)
+    if job is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "job not found")
+    if not force:
+        if job.status not in FINISHED:
+            raise HTTPException(
+                status.HTTP_409_CONFLICT, f"job is {job.status}; pass force=true to delete it"
+            )
+        if _rendering(db, job.id):
+            raise HTTPException(
+                status.HTTP_409_CONFLICT, "a clip is re-rendering; pass force=true to delete it"
+            )
+    _delete(db, job)
+
+
+@router.post("/cleanup", response_model=CleanupResult)
+def cleanup_jobs(body: CleanupRequest, db: SessionDep) -> CleanupResult:
+    """Delete every finished or failed job older than `older_than_days` (running jobs are kept).
+
+    Also removes leftovers of that age: job folders with no job here (CLI runs) and uploads
+    no job uses.
+    """
+    cutoff = utcnow() - timedelta(days=body.older_than_days)
+    old = [
+        j
+        for j in db.exec(select(Job).where(Job.status.in_(FINISHED)))  # type: ignore[attr-defined]
+        if (j.created_at if j.created_at.tzinfo else j.created_at.replace(tzinfo=UTC)) <= cutoff
+        and not _rendering(db, j.id)
+    ]
+    freed = sum(_delete(db, j) for j in old)
+
+    remaining = list(db.exec(select(Job)))
+    leftovers = storage.orphans(
+        {j.id for j in remaining}, {j.source for j in remaining}, body.older_than_days * 86400
+    )
+    freed += sum(storage.remove_path(p) for p in leftovers)
+    return CleanupResult(deleted_jobs=len(old), deleted_leftovers=len(leftovers), freed_bytes=freed)

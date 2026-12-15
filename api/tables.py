@@ -113,9 +113,30 @@ class JobRead(SQLModel):
     error: str | None
     created_at: datetime
     updated_at: datetime
+    size_bytes: int | None = Field(default=None, description="Disk used by this job.")
     clips: list[ClipRead] = []
 
 
 class ClipUpdate(SQLModel):
     start: float | None = Field(default=None, ge=0, description="New start (source seconds).")
     end: float | None = Field(default=None, gt=0, description="New end (source seconds).")
+
+
+class CleanupRequest(SQLModel):
+    older_than_days: float = Field(
+        default=7, ge=0, description="Delete finished or failed jobs older than this."
+    )
+
+
+class CleanupResult(SQLModel):
+    deleted_jobs: int
+    deleted_leftovers: int = Field(description="Untracked job folders and unused uploads.")
+    freed_bytes: int
+
+
+class StorageRead(SQLModel):
+    job_count: int
+    jobs_bytes: int
+    uploads_bytes: int
+    total_bytes: int
+    leftover_bytes: int = Field(description="Job folders with no job (CLI runs), unused uploads.")

@@ -71,5 +71,24 @@ export const useJobStore = defineStore('jobs', () => {
     schedule() // the clip is now "queued": resume polling until it's ready
   }
 
-  return { job, error, notFound, clipsByScore, busy, watch, stop, trim }
+  async function removeClip(clip: Clip): Promise<void> {
+    await api.deleteClip(clip.id)
+    if (job.value) job.value.clips = job.value.clips.filter((c) => c.id !== clip.id)
+  }
+
+  /** Asks the server to delete the whole job; `force` for one that is still running. */
+  async function removeJob(force: boolean): Promise<void> {
+    if (!job.value) return
+    const id = job.value.id
+    stop()
+    try {
+      await api.deleteJob(id, force)
+    } catch (e) {
+      watch(id) // still there: keep showing it
+      throw e
+    }
+    job.value = null
+  }
+
+  return { job, error, notFound, clipsByScore, busy, watch, stop, trim, removeClip, removeJob }
 })

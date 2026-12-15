@@ -1,12 +1,13 @@
 <script setup lang="ts">
 import { computed, onUnmounted, ref, watch } from 'vue'
-import { RouterLink } from 'vue-router'
+import { RouterLink, useRouter } from 'vue-router'
 import { storeToRefs } from 'pinia'
 import ClipCard from '../components/ClipCard.vue'
 import { useJobStore } from '../stores/jobs'
 import { formatDuration, sourceLabel, stageLabel } from '../format'
 
 const props = defineProps<{ id: string }>()
+const router = useRouter()
 const store = useJobStore()
 const { job, error, notFound, clipsByScore } = storeToRefs(store)
 
@@ -25,6 +26,26 @@ const elapsed = computed(() => {
 })
 const running = computed(() => job.value?.status === 'queued' || job.value?.status === 'running')
 const percent = computed(() => Math.round((job.value?.progress ?? 0) * 100))
+
+const deleting = ref(false)
+const deleteError = ref<string | null>(null)
+
+async function deleteJob(): Promise<void> {
+  const question = running.value
+    ? 'This video is still being processed. Stop following it and delete it with all its clips?'
+    : 'Delete this video and all of its clips? This can\'t be undone.'
+  if (!confirm(question)) return
+  deleting.value = true
+  deleteError.value = null
+  try {
+    await store.removeJob(store.busy)
+    await router.push('/')
+  } catch (e) {
+    deleteError.value = e instanceof Error ? e.message : String(e)
+  } finally {
+    deleting.value = false
+  }
+}
 </script>
 
 <template>
@@ -39,7 +60,20 @@ const percent = computed(() => Math.round((job.value?.progress ?? 0) * 100))
     <p v-else-if="!job" class="mt-8 text-slate-500">Loading…</p>
 
     <template v-else>
-      <h1 class="mt-3 truncate text-2xl font-bold" :title="job.source">{{ sourceLabel(job.source) }}</h1>
+      <div class="mt-3 flex items-center justify-between gap-4">
+        <h1 class="min-w-0 truncate text-2xl font-bold" :title="job.source">{{ sourceLabel(job.source) }}</h1>
+        <button
+          type="button"
+          :disabled="deleting"
+          class="shrink-0 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm font-medium text-slate-700 hover:border-rose-300 hover:bg-rose-50 hover:text-rose-700 disabled:opacity-50"
+          @click="deleteJob"
+        >
+          {{ deleting ? 'Deleting…' : 'Delete video' }}
+        </button>
+      </div>
+      <p v-if="deleteError" class="mt-2 rounded-lg bg-rose-50 px-3 py-2 text-sm text-rose-700" role="alert">
+        {{ deleteError }}
+      </p>
 
       <p v-if="error" class="mt-3 rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-800">
         {{ error }} Retrying…

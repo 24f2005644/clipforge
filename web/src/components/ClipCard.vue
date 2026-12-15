@@ -1,11 +1,27 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import { clipPreviewUrl, clipVideoUrl, type Clip } from '../api'
+import { useJobStore } from '../stores/jobs'
 import { formatDuration, formatTime } from '../format'
 import TrimEditor from './TrimEditor.vue'
 
 const props = defineProps<{ clip: Clip }>()
 const editing = ref(false)
+const store = useJobStore()
+const deleting = ref(false)
+const deleteError = ref<string | null>(null)
+
+async function remove(): Promise<void> {
+  if (!confirm(`Delete "${props.clip.title}"? This can't be undone.`)) return
+  deleting.value = true
+  deleteError.value = null
+  try {
+    await store.removeClip(props.clip)
+  } catch (e) {
+    deleteError.value = e instanceof Error ? e.message : String(e)
+    deleting.value = false
+  }
+}
 
 const src = computed(() => clipVideoUrl(props.clip))
 const previewSrc = computed(() => clipPreviewUrl(props.clip))
@@ -76,6 +92,16 @@ const scoreStyle = computed(() =>
       </div>
 
       <TrimEditor v-if="editing && !rendering" :clip="clip" class="mt-4" @saved="editing = false" />
+
+      <button
+        type="button"
+        :disabled="rendering || deleting"
+        class="mt-3 self-center text-sm text-slate-500 hover:text-rose-600 disabled:opacity-50"
+        @click="remove"
+      >
+        {{ deleting ? 'Deleting…' : 'Delete clip' }}
+      </button>
+      <p v-if="deleteError" class="mt-1 text-center text-xs text-rose-600">{{ deleteError }}</p>
     </div>
   </article>
 </template>

@@ -213,6 +213,115 @@ def test_unknown_clip_is_404(client: TestClient) -> None:
     assert client.patch("/clips/999", json={"end": 50}).status_code == 404
 
 
+# --- deleting and cleanup ---------------------------------------------------------------
+
+
+def test_delete_job_removes_rows_and_files(client: TestClient, done_job: dict) -> None:
+    job_dir = get_settings().job_dir(done_job["id"])
+    assert job_dir.is_dir()
+    clip_id = done_job["clips"][0]["id"]
+    assert client.delete(f"/jobs/{done_job['id']}").status_code == 204
+    assert not job_dir.exists()
+    assert client.get(f"/jobs/{done_job['id']}").status_code == 404
+    assert client.get(f"/clips/{clip_id}").status_code == 404
+    assert client.delete(f"/jobs/{done_job['id']}").status_code == 404
+
+
+def test_delete_job_removes_uploaded_video(client: TestClient, monkeypatch) -> None:
+    monkeypatch.setattr(worker.pipeline, "run", lambda source, **kw: fake_result(kw["job_id"]))
+    job = client.post("/jobs/upload", files={"file": ("a.mp4", b"\x00" * 10, "video/mp4")}).json()
+    uploads = get_settings().data_dir / "uploads"
+    assert len(list(uploads.iterdir())) == 1
+    assert client.delete(f"/jobs/{job['id']}").status_code == 204
+    assert list(uploads.iterdir()) == []
+
+
+def test_running_job_needs_force(client: TestClient) -> None:
+    from sqlmodel import Session
+
+    from api.tables import Job
+
+    with Session(api_db.get_engine()) as db:
+        db.add(Job(id="running1", source="https://x.y", n=1, max_len=60, status="running"))
+        db.commit()
+    assert client.delete("/jobs/running1").status_code == 409
+    assert client.delete("/jobs/running1?force=true").status_code == 204
+
+
+def test_worker_skips_deleted_job(client: TestClient) -> None:
+    worker.run_job("gone")  # no exception: a queued job deleted before it ran
+
+
+def test_list_jobs_reports_size(client: TestClient, done_job: dict) -> None:
+    listed = client.get("/jobs").json()
+    assert listed[0]["size_bytes"] == 2 * len(b"fake mp4")
+
+
+def test_delete_clip_keeps_the_rest(client: TestClient, done_job: dict) -> None:
+    first, second = done_job["clips"]
+    clips_dir = get_settings().job_dir(done_job["id"]) / "clips"
+    (clips_dir / "01.ass").write_text("x")
+    assert client.delete(f"/clips/{first['id']}").status_code == 204
+    assert sorted(p.name for p in clips_dir.iterdir()) == ["02_final.mp4"]
+    job = client.get(f"/jobs/{done_job['id']}").json()
+    assert [c["id"] for c in job["clips"]] == [second["id"]]
+    assert client.get(second["file_url"]).status_code == 200
+
+
+def test_cleanup_deletes_only_old_finished_jobs(client: TestClient, monkeypatch) -> None:
+    from datetime import timedelta
+
+    from sqlmodel import Session
+
+    from api.tables import Job, utcnow
+
+    monkeypatch.setattr(worker.pipeline, "run", lambda source, **kw: fake_result(kw["job_id"]))
+    old_id = client.post("/jobs", json={"source": "https://youtu.be/old"}).json()["id"]
+    new_id = client.post("/jobs", json={"source": "https://youtu.be/new"}).json()["id"]
+    with Session(api_db.get_engine()) as db:
+        old = db.get(Job, old_id)
+        old.created_at = utcnow() - timedelta(days=10)
+        db.add(old)
+        db.add(Job(id="oldrunning", source="https://x.y", n=1, max_len=60, status="running",
+                   created_at=utcnow() - timedelta(days=10)))  # fmt: skip
+        db.commit()
+
+    r = client.post("/jobs/cleanup", json={"older_than_days": 7})
+    assert r.json() == {"deleted_jobs": 1, "deleted_leftovers": 0, "freed_bytes": 16}
+    assert {j["id"] for j in client.get("/jobs").json()} == {new_id, "oldrunning"}
+    assert not get_settings().job_dir(old_id).exists()
+
+
+def test_storage_usage(client: TestClient, done_job: dict) -> None:
+    body = client.get("/storage").json()
+    assert body["job_count"] == 1 and body["total_bytes"] == body["jobs_bytes"] > 0
+    assert body["leftover_bytes"] == 0
+
+
+def test_cleanup_removes_old_leftovers_only(client: TestClient, done_job: dict) -> None:
+    import os
+    import time
+
+    s = get_settings()
+    cli_run = s.jobs_dir / "clirun"
+    (cli_run / "clips").mkdir(parents=True)
+    (cli_run / "clips" / "01_final.mp4").write_bytes(b"12345")
+    (s.data_dir / "uploads").mkdir(parents=True, exist_ok=True)
+    stray = s.data_dir / "uploads" / "stray.mp4"
+    stray.write_bytes(b"123")
+    fresh = s.data_dir / "uploads" / "uploading.mp4"  # an upload still in progress
+    fresh.write_bytes(b"1")
+    assert client.get("/storage").json()["leftover_bytes"] == 9
+
+    old = time.time() - 3 * 86400
+    for p in (cli_run / "clips" / "01_final.mp4", cli_run / "clips", cli_run, stray):
+        os.utime(p, (old, old))
+    r = client.post("/jobs/cleanup", json={"older_than_days": 0}).json()
+    # The finished job goes too (any age); the fresh upload stays.
+    assert r == {"deleted_jobs": 1, "deleted_leftovers": 2, "freed_bytes": 16 + 5 + 3}
+    assert not cli_run.exists() and not stray.exists() and fresh.exists()
+
+
 def test_health(client: TestClient) -> None:
     body = client.get("/health").json()
     assert body["db"] == "ok" and "redis" in body

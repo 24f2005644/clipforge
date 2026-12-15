@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import { RouterLink, useRouter } from 'vue-router'
-import { api, type Job } from '../api'
-import { sourceLabel, stageLabel, timeAgo } from '../format'
+import { api, type Job, type Storage } from '../api'
+import { fileSize, sourceLabel, stageLabel, timeAgo } from '../format'
 
 const router = useRouter()
 const mode = ref<'link' | 'file'>('link')
@@ -15,19 +15,73 @@ const uploadProgress = ref<number | null>(null)
 const error = ref<string | null>(null)
 const recent = ref<Job[]>([])
 const dragging = ref(false)
+const storage = ref<Storage | null>(null)
+const cleanupDays = ref(7)
+const cleaning = ref(false)
+const deletingId = ref<string | null>(null)
+const libraryMessage = ref<string | null>(null)
+const libraryError = ref<string | null>(null)
 
 const urlLooksValid = computed(() => /^https?:\/\/\S+\.\S+/.test(url.value.trim()))
 const canSubmit = computed(
   () => !submitting.value && (mode.value === 'link' ? urlLooksValid.value : file.value !== null),
 )
 
-onMounted(async () => {
+async function loadLibrary(): Promise<void> {
   try {
-    recent.value = await api.listJobs(8)
+    ;[recent.value, storage.value] = await Promise.all([api.listJobs(30), api.storage()])
   } catch {
     // The list is a nice-to-have; the form still works if this fails.
   }
-})
+}
+
+onMounted(loadLibrary)
+
+const isActive = (j: Job) => j.status === 'queued' || j.status === 'running'
+
+async function deleteJob(j: Job): Promise<void> {
+  const question = isActive(j)
+    ? 'This video is still being processed. Delete it anyway?'
+    : `Delete this video and its ${j.n} clips? This can't be undone.`
+  if (!confirm(question)) return
+  deletingId.value = j.id
+  libraryError.value = null
+  libraryMessage.value = null
+  try {
+    await api.deleteJob(j.id, isActive(j))
+    libraryMessage.value = j.size_bytes ? `Deleted, freed ${fileSize(j.size_bytes)}.` : 'Deleted.'
+    await loadLibrary()
+  } catch (e) {
+    libraryError.value = e instanceof Error ? e.message : String(e)
+  } finally {
+    deletingId.value = null
+  }
+}
+
+async function cleanup(): Promise<void> {
+  const when = cleanupDays.value === 0 ? 'all finished videos' : `videos older than ${cleanupDays.value} days`
+  const msg =
+    `Delete ${when} and their clips? Videos still being processed are kept.\n\n` +
+    'Leftover files of the same age are removed too: folders from command-line runs and uploads no video uses.'
+  if (!confirm(msg)) return
+  cleaning.value = true
+  libraryError.value = null
+  libraryMessage.value = null
+  try {
+    const r = await api.cleanup(cleanupDays.value)
+    const parts = []
+    if (r.deleted_jobs) parts.push(`${r.deleted_jobs} video${r.deleted_jobs === 1 ? '' : 's'}`)
+    if (r.deleted_leftovers) parts.push(`${r.deleted_leftovers} leftover file${r.deleted_leftovers === 1 ? '' : 's'}`)
+    libraryMessage.value = parts.length
+      ? `Deleted ${parts.join(' and ')}, freed ${fileSize(r.freed_bytes)}.`
+      : 'Nothing to delete.'
+    await loadLibrary()
+  } catch (e) {
+    libraryError.value = e instanceof Error ? e.message : String(e)
+  } finally {
+    cleaning.value = false
+  }
+}
 
 function pickFile(e: Event): void {
   const input = e.target as HTMLInputElement
@@ -61,10 +115,6 @@ async function submit(): Promise<void> {
     submitting.value = false
     uploadProgress.value = null
   }
-}
-
-function fileSize(bytes: number): string {
-  return bytes > 1e9 ? `${(bytes / 1e9).toFixed(1)} GB` : `${Math.round(bytes / 1e6)} MB`
 }
 
 const statusStyle: Record<Job['status'], string> = {
@@ -177,26 +227,79 @@ const statusStyle: Record<Job['status'], string> = {
       </p>
     </form>
 
-    <div v-if="recent.length" class="mt-10">
-      <h2 class="text-sm font-semibold tracking-wide text-slate-500 uppercase">Recent</h2>
-      <ul class="mt-3 divide-y divide-slate-200 rounded-xl border border-slate-200 bg-white">
-        <li v-for="j in recent" :key="j.id">
+    <div v-if="recent.length || storage?.total_bytes" class="mt-10">
+      <div class="flex items-baseline justify-between">
+        <h2 class="text-sm font-semibold tracking-wide text-slate-500 uppercase">Your videos</h2>
+        <span v-if="storage" class="text-sm text-slate-500">
+          {{ fileSize(storage.total_bytes) }} used
+          <template v-if="storage.leftover_bytes">
+            ({{ fileSize(storage.leftover_bytes) }} in leftover files)
+          </template>
+        </span>
+      </div>
+
+      <ul v-if="recent.length" class="mt-3 divide-y divide-slate-200 rounded-xl border border-slate-200 bg-white">
+        <li v-for="j in recent" :key="j.id" class="flex items-center hover:bg-slate-50">
           <RouterLink
             :to="{ name: 'job', params: { id: j.id } }"
-            class="flex items-center justify-between gap-3 px-4 py-3 hover:bg-slate-50"
+            class="flex min-w-0 flex-1 items-center justify-between gap-3 py-3 pl-4"
           >
             <span class="min-w-0">
               <span class="block truncate text-sm font-medium text-slate-900">{{ sourceLabel(j.source) }}</span>
               <span class="text-xs text-slate-500">
                 {{ timeAgo(j.created_at) }} · {{ j.status === 'running' ? stageLabel(j.stage) : `${j.n} clips` }}
+                <template v-if="j.size_bytes"> · {{ fileSize(j.size_bytes) }}</template>
               </span>
             </span>
             <span class="shrink-0 rounded-full px-2 py-0.5 text-xs font-medium" :class="statusStyle[j.status]">
               {{ j.status }}
             </span>
           </RouterLink>
+          <button
+            type="button"
+            :disabled="deletingId === j.id"
+            :aria-label="`Delete ${sourceLabel(j.source)}`"
+            title="Delete this video and its clips"
+            class="mx-2 shrink-0 rounded-lg p-2 text-slate-400 hover:bg-rose-50 hover:text-rose-600 disabled:opacity-50"
+            @click="deleteJob(j)"
+          >
+            <svg viewBox="0 0 20 20" fill="currentColor" class="h-5 w-5" aria-hidden="true">
+              <path
+                fill-rule="evenodd"
+                d="M8.75 1A2.75 2.75 0 0 0 6 3.75v.443c-.795.077-1.584.176-2.365.298a.75.75 0 1 0 .23 1.482l.149-.022.841 10.518A2.75 2.75 0 0 0 7.596 19h4.807a2.75 2.75 0 0 0 2.742-2.53l.841-10.52.149.023a.75.75 0 0 0 .23-1.482A41 41 0 0 0 14 4.193V3.75A2.75 2.75 0 0 0 11.25 1h-2.5ZM10 4c.84 0 1.673.025 2.5.075V3.75c0-.69-.56-1.25-1.25-1.25h-2.5c-.69 0-1.25.56-1.25 1.25v.325C8.327 4.025 9.16 4 10 4ZM8.58 7.72a.75.75 0 0 0-1.5.06l.3 7.5a.75.75 0 1 0 1.5-.06l-.3-7.5Zm4.34.06a.75.75 0 1 0-1.5-.06l-.3 7.5a.75.75 0 1 0 1.5.06l.3-7.5Z"
+                clip-rule="evenodd"
+              />
+            </svg>
+          </button>
         </li>
       </ul>
+      <p v-if="storage && storage.job_count > recent.length" class="mt-2 text-xs text-slate-500">
+        Showing the newest {{ recent.length }} of {{ storage.job_count }}.
+      </p>
+
+      <div class="mt-4 flex flex-wrap items-center gap-2 rounded-xl border border-slate-200 bg-white px-4 py-3">
+        <label for="cleanup-days" class="text-sm text-slate-700">Free up space: delete videos older than</label>
+        <select
+          id="cleanup-days"
+          v-model.number="cleanupDays"
+          class="rounded-lg border border-slate-300 bg-white px-2 py-1 text-sm focus:border-indigo-500 focus:outline-none"
+        >
+          <option :value="1">1 day</option>
+          <option :value="7">7 days</option>
+          <option :value="30">30 days</option>
+          <option :value="0">any age (all)</option>
+        </select>
+        <button
+          type="button"
+          :disabled="cleaning"
+          class="ml-auto rounded-lg border border-slate-300 px-3 py-1.5 text-sm font-medium text-slate-700 hover:border-rose-300 hover:bg-rose-50 hover:text-rose-700 disabled:opacity-50"
+          @click="cleanup"
+        >
+          {{ cleaning ? 'Deleting…' : 'Clean up' }}
+        </button>
+      </div>
+      <p v-if="libraryMessage" class="mt-2 text-sm text-emerald-700" role="status">{{ libraryMessage }}</p>
+      <p v-if="libraryError" class="mt-2 text-sm text-rose-700" role="alert">{{ libraryError }}</p>
     </div>
   </section>
 </template>

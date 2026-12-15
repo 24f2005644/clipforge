@@ -110,6 +110,10 @@ If the API isn't on port 8000, put `API_URL=http://localhost:<port>` in `web/.en
 | `GET /clips/{id}/file` | Download the rendered vertical mp4 |
 | `PATCH /clips/{id}` | Trim (`start`/`end` in source seconds); re-renders only that clip |
 | `POST /clips/{id}/render` | Re-render a clip with current settings |
+| `DELETE /jobs/{id}` | Delete a job, its clips and files (`?force=true` if still running) |
+| `DELETE /clips/{id}` | Delete one clip and its files |
+| `POST /jobs/cleanup` | Delete finished jobs older than `older_than_days`, plus leftover CLI folders and unused uploads of that age |
+| `GET /storage` | Disk used by jobs, uploads and leftovers |
 | `GET /health` | Database and Redis connectivity |
 
 ### Configuration

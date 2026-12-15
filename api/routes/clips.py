@@ -1,4 +1,4 @@
-"""Clip endpoints: inspect, download, trim (re-renders that clip only)."""
+"""Clip endpoints: inspect, download, trim (re-renders that clip only), delete."""
 
 from pathlib import Path
 from typing import Annotated
@@ -7,6 +7,7 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from fastapi.responses import FileResponse
 from sqlmodel import Session
 
+from api import storage
 from api.db import get_session
 from api.tables import Clip, ClipRead, ClipStatus, ClipUpdate, utcnow
 from api.worker import Enqueue, get_enqueuer
@@ -83,3 +84,15 @@ def rerender(clip_id: int, db: SessionDep, enqueue: EnqueueDep) -> ClipRead:
     """Re-render with the current start/end (e.g. after changing caption settings)."""
     clip = _get(db, clip_id)
     return _queue_render(db, enqueue, clip, clip.start, clip.end)
+
+
+@router.delete("/{clip_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_clip(clip_id: int, db: SessionDep) -> None:
+    """Delete one clip and its files. The rest of the job is kept."""
+    clip = _get(db, clip_id)
+    if clip.status in (ClipStatus.queued, ClipStatus.rendering):
+        raise HTTPException(status.HTTP_409_CONFLICT, "clip is being re-rendered; try again soon")
+    job_id, index = clip.job_id, clip.index
+    db.delete(clip)
+    db.commit()
+    storage.remove_clip_files(job_id, index)
