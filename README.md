@@ -92,7 +92,10 @@ cp .env.example .env                        # set GROQ_API_KEY
 # CLI only
 uv run clipforge run <youtube-url|video-file> --n 8 --max-len 60
 
-# API + worker + web app (three terminals)
+# API + worker + web app in one command (Ctrl+C stops all of it)
+./run.sh                                    # http://localhost:5173
+
+# ...or the same in three terminals
 uv run rq worker clipforge
 uv run uvicorn api.main:app --reload        # http://localhost:8000/docs
 cd web && npm install && npm run dev        # http://localhost:5173
